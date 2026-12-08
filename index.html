@@ -43,6 +43,11 @@
   .donut::after { content: ""; width: 70px; height: 70px; border-radius: 50%; background: var(--panel); }
   .dot { display: inline-block; width: .68em; height: .68em; border-radius: 50%; margin-right: 5px; }
   .chart { width: 100%; height: auto; display: block; margin: 10px 0; }
+  .history-chart { min-width: 570px; margin-bottom: 0; }
+  .history-panel { margin-top: 14px; }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: 14px; }
+  .chart-legend span:first-child { color: var(--mint); }
+  .chart-legend span + span { color: var(--amber); }
   .scroll { overflow-x: auto; }
   table { width: 100%; border-spacing: 3px; font-size: .87rem; text-align: center; font-variant-numeric: tabular-nums; }
   td, th { padding: 4px; }
@@ -82,6 +87,21 @@
   </nav>
   <section id="summary" aria-label="Summary">
     <div class="cards" id="cards"></div>
+    <article class="box history-panel">
+      <h2>Hourly rental profiles</h2>
+      <p class="chart-legend"><span><i class="dot" style="background:var(--mint)"></i>Working day</span><span><i class="dot" style="background:var(--amber)"></i>Weekend / holiday</span></p>
+      <div class="scroll">
+        <svg id="hourlyProfile" class="chart history-chart" viewBox="0 0 960 300" role="img" aria-label="Mean hourly rentals on working days and weekends or holidays"></svg>
+      </div>
+      <small id="hourlyScope"></small>
+    </article>
+    <article class="box history-panel">
+      <h2>Monthly completed rentals</h2>
+      <div class="scroll">
+        <svg id="monthlyHistory" class="chart history-chart" viewBox="0 0 960 300" role="img" aria-label="Recorded monthly completed rentals"></svg>
+      </div>
+      <small id="monthlyScope"></small>
+    </article>
     <div class="pair">
       <article class="box"><h2>Average rentals by weather</h2><div id="weatherBars"></div><small>Rentals per recorded hour. Hour counts appear beside each weather label.</small></article>
       <article class="box"><h2>Registered and casual rentals</h2><div id="riderMix" class="mix"></div><small>Shares of completed rentals in the selected records.</small></article>
@@ -177,7 +197,72 @@ function cellStyle(value, peak) {
   return "--cell:" + heatColors[level] + ";--ink:" + (level < 3 ? "#102d2b" : "#fff");
 }
 
-function summary() {
+function historyChart(id, labels, series, xAxis, yAxis) {
+  const values = series.flatMap(line => line.values.filter(point => point !== null));
+  if (!values.length) {
+    $(id).innerHTML = '<text x="480" y="150" text-anchor="middle" fill="#b3c9cf">No recorded hours match these filters.</text>';
+    return;
+  }
+  const range = Math.max(1, ...values.map(point => point.value));
+  const magnitude = 10 ** Math.floor(Math.log10(range / 4));
+  const step = Math.ceil(range / (4 * magnitude)) * magnitude;
+  const x = index => 86 + (labels.length === 1 ? 410 : 850 * index / (labels.length - 1));
+  const y = value => 234 - (value / (step * 4)) * 195;
+  let svg = '<g fill="#b3c9cf" font-size="13">';
+  for (let tick = 0; tick <= 4; tick++) {
+    const value = tick * step, row = y(value);
+    svg += '<path d="M86 ' + row + 'H936" stroke="#35515a"/><text x="76" y="' + (row + 4) +
+      '" text-anchor="end">' + fmt(value) + '</text>';
+  }
+  labels.forEach((label, index) => {
+    svg += '<text x="' + x(index) + '" y="256" text-anchor="middle">' + label + '</text>';
+  });
+  svg += '<text x="511" y="284" text-anchor="middle">' + xAxis + '</text>' +
+    '<text transform="translate(19 136) rotate(-90)" text-anchor="middle">' + yAxis + '</text></g>';
+  for (const line of series) {
+    let path = "", connected = false, dots = "";
+    line.values.forEach((point, index) => {
+      if (point === null) {
+        connected = false;
+        return;
+      }
+      const left = x(index), top = y(point.value);
+      path += (connected ? "L" : "M") + left + "," + top + " ";
+      connected = true;
+      dots += '<circle cx="' + left + '" cy="' + top + '" r="3.6" fill="' + line.color + '"><title>' +
+        point.label + '</title></circle>';
+    });
+    svg += '<path d="' + path + '" fill="none" stroke="' + line.color + '" stroke-width="3"/>' + dots;
+  }
+  $(id).innerHTML = svg;
+}
+
+function historicalPatterns(monthly, count) {
+  const profiles = [1, 0].map(day => ({
+    color: day ? "#a2e1c8" : "#f3c791",
+    values: hours.map(hour => {
+      const cell = stats(filtered.filter(row => row[2] === day && row[4] === hour));
+      if (!cell.count) return null;
+      const value = cell.rentals / cell.count;
+      return {value, label: (day ? "Working day" : "Weekend / holiday") + " · " + hourName(hour) +
+        " · " + fmt(value, 1) + " rentals/hour · " + fmt(cell.count) + " recorded hours"};
+    })
+  }));
+  historyChart("hourlyProfile", hours.map(String), profiles, "Hour of day", "Mean rentals/hour");
+  $("hourlyScope").textContent = fmt(count) + " recorded hours. Hover over a point to see its mean and sample size.";
+  const year = $("year").value;
+  const displayMonths = year === "all" ? monthly : monthly.slice(12 * Number(year), 12 * (Number(year) + 1));
+  const monthLabels = displayMonths.map(point => String(11 + Math.floor(point.index / 12)) + "–" +
+    String(point.index % 12 + 1).padStart(2, "0"));
+  const monthlyValues = displayMonths.map(point => point.count ? {
+    value: point.rentals,
+    label: monthName(point.index) + " · " + fmt(point.rentals) + " completed rentals · " + fmt(point.count) + " recorded hours"
+  } : null);
+  historyChart("monthlyHistory", monthLabels, [{color:"#a2e1c8", values:monthlyValues}], "Year–month", "Total completed rentals");
+  $("monthlyScope").textContent = "Each point sums the completed rentals recorded that month. Gaps mark months without matching records.";
+}
+
+function summary(monthly) {
   const {count, rentals} = stats(filtered);
   const byHour = hours.map(hour => stats(filtered.filter(row => row[4] === hour)));
   const peak = byHour.reduce((best, row, index) =>
@@ -189,6 +274,7 @@ function summary() {
   ];
   $("cards").innerHTML = cards.map(([label, value]) =>
     '<article class="box"><small>' + label + '</small><b class="stat">' + value + '</b></article>').join("");
+  historicalPatterns(monthly, count);
   const weather = weatherNames.slice(1).map((name, i) => ({
     name, ...stats(filtered.filter(row => row[3] === i + 1))
   }));
@@ -225,10 +311,7 @@ function monthName(index) {
   return months[index % 12] + " " + (2011 + Math.floor(index / 12));
 }
 
-function trends() {
-  const monthly = Array.from({length: 24}, (_, index) => ({
-    index, ...stats(filtered.filter(row => row[0] * 12 + row[1] - 1 === index))
-  }));
+function trends(monthly) {
   const observed = monthly.filter(point => point.count);
   const peak = Math.max(1, ...monthly.map(point => point.rentals));
   $("monthsHeat").innerHTML = "<thead><tr><th scope='col'>Month</th><th scope='col'>2011</th><th scope='col'>2012</th></tr></thead><tbody>" +
@@ -352,11 +435,14 @@ function scenario() {
 
 function refresh() {
   filtered = DATA.groups.filter(row => matches(row[0], row[2], row[3]));
+  const monthly = Array.from({length: 24}, (_, index) => ({
+    index, ...stats(filtered.filter(row => row[0] * 12 + row[1] - 1 === index))
+  }));
   const {count} = stats(filtered);
   $("filterSummary").textContent = fmt(count) + " recorded hours match your filters. " +
     fmt(DATA.audit.missing_hours) + " calendar hours lack records in the full source file.";
-  summary();
-  trends();
+  summary(monthly);
+  trends(monthly);
   hourlyGrid();
 }
 
